@@ -150,6 +150,101 @@ func runListFiles(arguments string) (string, error) {
 	return result, nil
 }
 
+var editFile = Tool{
+	Name: "edit_file",
+	Description: `Edit a text file in the working directory by replacing old_str with new_str.
+old_str must match the file exactly, including whitespace, and must appear exactly once;
+include a few surrounding lines if needed to make it unique. old_str and new_str must differ.
+To create a new file, leave old_str empty and put the whole content in new_str; this fails if the file already exists.
+Read the file first so that old_str is exact.`,
+	Parameters: json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"path":    {"type": "string", "description": "Relative path of the file"},
+			"old_str": {"type": "string", "description": "Exact text to replace; empty to create the file"},
+			"new_str": {"type": "string", "description": "Text to put in its place"}
+		},
+		"required": ["path", "old_str", "new_str"]
+	}`),
+	Run: runEditFile,
+}
+
+func runEditFile(arguments string) (string, error) {
+	var args struct {
+		Path   string `json:"path"`
+		OldStr string `json:"old_str"`
+		NewStr string `json:"new_str"`
+	}
+	if err := json.Unmarshal([]byte(arguments), &args); err != nil {
+		return "", fmt.Errorf("invalid arguments: %w", err)
+	}
+	if args.Path == "" {
+		return "", errors.New("path is required")
+	}
+	if args.OldStr == args.NewStr {
+		return "", errors.New("old_str and new_str must be different")
+	}
+
+	// os.Root refuses paths and symlinks that lead outside the directory.
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+
+	if args.OldStr == "" {
+		return createFile(root, args.Path, args.NewStr)
+	}
+
+	info, err := root.Stat(args.Path)
+	if err != nil {
+		return "", err
+	}
+	if info.Size() > maxFileSize {
+		return "", fmt.Errorf("file is larger than %d bytes", maxFileSize)
+	}
+	data, err := root.ReadFile(args.Path)
+	if err != nil {
+		return "", err
+	}
+
+	content := string(data)
+	switch count := strings.Count(content, args.OldStr); count {
+	case 0:
+		return "", errors.New("old_str was not found in the file; read the file again and copy the text exactly")
+	case 1:
+	default:
+		return "", fmt.Errorf("old_str appears %d times; include more surrounding lines so it matches once", count)
+	}
+
+	// WriteFile keeps the permissions of an existing file.
+	if err := root.WriteFile(args.Path, []byte(strings.Replace(content, args.OldStr, args.NewStr, 1)), 0o644); err != nil {
+		return "", err
+	}
+	return "OK: edited " + args.Path, nil
+}
+
+// createFile writes a new file, creating its directories, and never overwrites.
+func createFile(root *os.Root, name, content string) (string, error) {
+	if dir := path.Dir(name); dir != "." {
+		if err := root.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
+	}
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", fmt.Errorf("%s already exists; use old_str to edit it", name)
+		}
+		return "", err
+	}
+	defer file.Close()
+	if _, err := file.WriteString(content); err != nil {
+		return "", err
+	}
+	return "OK: created " + name, nil
+}
+
 // maxOutput keeps one command's output from flooding the conversation.
 const maxOutput = 10 * 1024
 

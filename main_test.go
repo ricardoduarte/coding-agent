@@ -208,3 +208,46 @@ func TestConfirm(t *testing.T) {
 		}
 	}
 }
+
+func TestEditFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	tools := []Tool{editFile}
+	edit := func(path, oldStr, newStr string) string {
+		arguments, _ := json.Marshal(map[string]string{"path": path, "old_str": oldStr, "new_str": newStr})
+		return runTool(tools, "edit_file", string(arguments))
+	}
+	content := func(path string) string {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	if got := edit("dir/new.txt", "", "one\ntwo\ntwo\n"); got != "OK: created dir/new.txt" {
+		t.Fatalf("create: got %q", got)
+	}
+	if got := edit("dir/new.txt", "", "again"); !strings.Contains(got, "already exists") || content("dir/new.txt") != "one\ntwo\ntwo\n" {
+		t.Errorf("create over existing file: got %q", got)
+	}
+
+	if got := edit("dir/new.txt", "one", "1"); got != "OK: edited dir/new.txt" || content("dir/new.txt") != "1\ntwo\ntwo\n" {
+		t.Errorf("edit: got %q, content %q", got, content("dir/new.txt"))
+	}
+	for name, got := range map[string]string{
+		"not found": edit("dir/new.txt", "three", "3"),
+		"ambiguous": edit("dir/new.txt", "two", "2"),
+		"same text": edit("dir/new.txt", "1", "1"),
+		"missing":   edit("nope.txt", "a", "b"),
+		"outside":   edit("../outside.txt", "", "x"),
+		"absolute":  edit("/tmp/outside.txt", "", "x"),
+		"no path":   edit("", "a", "b"),
+	} {
+		if !strings.HasPrefix(got, "error: ") {
+			t.Errorf("%s: got %q, want an error", name, got)
+		}
+	}
+	if content("dir/new.txt") != "1\ntwo\ntwo\n" {
+		t.Errorf("a failed edit changed the file: %q", content("dir/new.txt"))
+	}
+}

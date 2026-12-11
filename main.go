@@ -47,7 +47,7 @@ func main() {
 	}
 	scanner := bufio.NewScanner(os.Stdin)
 	bash := newBashTool(func(command string) bool { return confirm(scanner, os.Stdout, command) })
-	client.Tools = []Tool{readFile, listFiles, bash}
+	client.Tools = []Tool{readFile, listFiles, bash, editFile}
 	if *verbose {
 		client.Verbose = os.Stderr
 	}
