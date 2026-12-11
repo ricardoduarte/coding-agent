@@ -22,6 +22,7 @@ type Client struct {
 	APIKey  string
 	Model   string
 	HTTP    *http.Client
+	Tools   []Tool    // offered to the model on every request
 	Verbose io.Writer // when set, receives the raw requests and responses
 }
 
@@ -49,6 +50,17 @@ func NewClient(getenv func(string) string) (*Client, error) {
 type request struct {
 	Model    string            `json:"model"`
 	Messages []json.RawMessage `json:"messages"`
+	Tools    []toolDefinition  `json:"tools,omitempty"`
+}
+
+// toolDefinition is how a tool is described to the model.
+type toolDefinition struct {
+	Type     string `json:"type"` // always "function"
+	Function struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Parameters  json.RawMessage `json:"parameters"`
+	} `json:"function"`
 }
 
 // response holds the parts of the reply that we read.
@@ -62,7 +74,15 @@ type response struct {
 // Complete sends the whole conversation and returns the assistant's message
 // exactly as received, so it can go back into the history unchanged.
 func (c *Client) Complete(history []json.RawMessage) (json.RawMessage, error) {
-	body, err := json.Marshal(request{Model: c.Model, Messages: history})
+	payload := request{Model: c.Model, Messages: history}
+	for _, tool := range c.Tools {
+		def := toolDefinition{Type: "function"}
+		def.Function.Name = tool.Name
+		def.Function.Description = tool.Description
+		def.Function.Parameters = tool.Parameters
+		payload.Tools = append(payload.Tools, def)
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}

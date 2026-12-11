@@ -13,9 +13,23 @@ import (
 
 // Message is the part of a chat message that we build or read ourselves.
 type Message struct {
-	Role    string `json:"role"` // "user" or "assistant"
-	Content string `json:"content"`
+	Role       string     `json:"role"` // "user", "assistant" or "tool"
+	Content    string     `json:"content"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`   // set by the model
+	ToolCallID string     `json:"tool_call_id,omitempty"` // set on tool results
 }
+
+// ToolCall is the model asking for a tool to be run.
+type ToolCall struct {
+	ID       string `json:"id"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"` // a JSON object encoded as a string
+	} `json:"function"`
+}
+
+// maxSteps stops a model that keeps asking for tools.
+const maxSteps = 10
 
 // completer is anything that can answer a conversation.
 type completer interface {
@@ -31,11 +45,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
+	client.Tools = []Tool{readFile}
 	if *verbose {
 		client.Verbose = os.Stderr
 	}
 
-	if err := chat(os.Stdin, os.Stdout, client); err != nil {
+	if err := chat(os.Stdin, os.Stdout, client, client.Tools); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
@@ -43,7 +58,7 @@ func main() {
 
 // chat reads user input line by line and prints the model's reply to each one,
 // until the input ends or the user types "exit" or "quit".
-func chat(in io.Reader, out io.Writer, llm completer) error {
+func chat(in io.Reader, out io.Writer, llm completer, tools []Tool) error {
 	scanner := bufio.NewScanner(in)
 	// The model keeps no memory: the whole history is sent on every turn.
 	var history []json.RawMessage
@@ -64,26 +79,58 @@ func chat(in io.Reader, out io.Writer, llm completer) error {
 			return nil
 		}
 
-		user, err := json.Marshal(Message{Role: "user", Content: input})
-		if err != nil {
-			return err
-		}
-
-		fmt.Fprintln(out, "(waiting for the model, Ctrl-C to quit)")
-		raw, err := llm.Complete(append(history, user))
+		updated, err := turn(out, llm, tools, history, input)
 		if err != nil {
 			// The failed turn is left out of the history, so it can be retried.
 			fmt.Fprintln(out, "Error:", err)
 			continue
 		}
+		history = updated
+	}
+}
+
+// turn answers one user message. It calls the model, runs the tools it asks
+// for and sends the results back, until the model replies without tool calls.
+// It returns the history including everything said during the turn.
+func turn(out io.Writer, llm completer, tools []Tool, history []json.RawMessage, input string) ([]json.RawMessage, error) {
+	user, err := json.Marshal(Message{Role: "user", Content: input})
+	if err != nil {
+		return nil, err
+	}
+	history = append(history, user)
+
+	for range maxSteps {
+		fmt.Fprintln(out, "(waiting for the model, Ctrl-C to quit)")
+		raw, err := llm.Complete(history)
+		if err != nil {
+			return nil, err
+		}
+		history = append(history, raw)
 
 		var reply Message
 		if err := json.Unmarshal(raw, &reply); err != nil {
-			fmt.Fprintln(out, "Error: unreadable reply:", err)
-			continue
+			return nil, fmt.Errorf("unreadable reply: %w", err)
 		}
-		history = append(history, user, raw)
+		if reply.Content != "" {
+			fmt.Fprintln(out, "Agent:", reply.Content)
+		}
+		if len(reply.ToolCalls) == 0 {
+			return history, nil
+		}
 
-		fmt.Fprintln(out, "Agent:", reply.Content)
+		// Every tool call needs its own result before the next request.
+		for _, call := range reply.ToolCalls {
+			fmt.Fprintf(out, "Tool: %s %s\n", call.Function.Name, call.Function.Arguments)
+			result, err := json.Marshal(Message{
+				Role:       "tool",
+				ToolCallID: call.ID,
+				Content:    runTool(tools, call.Function.Name, call.Function.Arguments),
+			})
+			if err != nil {
+				return nil, err
+			}
+			history = append(history, result)
+		}
 	}
+	return nil, fmt.Errorf("stopped after %d model calls without a final answer", maxSteps)
 }

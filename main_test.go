@@ -37,7 +37,7 @@ func TestChat(t *testing.T) {
 	}
 
 	var out strings.Builder
-	if err := chat(strings.NewReader("one\ntwo\nthree\nexit\n"), &out, client); err != nil {
+	if err := chat(strings.NewReader("one\ntwo\nthree\nexit\n"), &out, client, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -60,5 +60,63 @@ func TestChat(t *testing.T) {
 func TestNewClientNeedsKey(t *testing.T) {
 	if _, err := NewClient(func(string) string { return "" }); err == nil {
 		t.Fatal("expected an error without GEMINI_API_KEY")
+	}
+}
+
+func TestToolLoop(t *testing.T) {
+	var requests []request
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		requests = append(requests, req)
+
+		if len(requests) == 1 {
+			io.WriteString(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"go.mod\"}"},"extra_content":{"google":{"thought_signature":"sig"}}}]}}]}`)
+			return
+		}
+		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"done"}}]}`)
+	}))
+	defer server.Close()
+
+	client := &Client{BaseURL: server.URL, HTTP: server.Client(), Tools: []Tool{readFile}}
+	var out strings.Builder
+	if err := chat(strings.NewReader("read go.mod\n"), &out, client, client.Tools); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(requests) != 2 {
+		t.Fatalf("got %d requests, want 2", len(requests))
+	}
+	if len(requests[0].Tools) != 1 || requests[0].Tools[0].Function.Name != "read_file" {
+		t.Errorf("tool was not offered: %+v", requests[0].Tools)
+	}
+	// The second request holds the question, the tool call and the result.
+	messages := requests[1].Messages
+	if len(messages) != 3 {
+		t.Fatalf("got %d messages, want 3", len(messages))
+	}
+	if !strings.Contains(string(messages[1]), `"thought_signature":"sig"`) {
+		t.Errorf("tool call was not sent back unchanged: %s", messages[1])
+	}
+	var result Message
+	if err := json.Unmarshal(messages[2], &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Role != "tool" || result.ToolCallID != "call-1" || !strings.Contains(result.Content, "module ") {
+		t.Errorf("unexpected tool result: %+v", result)
+	}
+	if !strings.Contains(out.String(), "Agent: done") {
+		t.Errorf("unexpected output:\n%s", out.String())
+	}
+}
+
+func TestReadFileErrors(t *testing.T) {
+	tools := []Tool{readFile}
+	for _, arguments := range []string{`{"path":"../outside"}`, `{"path":"/etc/hosts"}`, `{"path":"missing"}`, `{}`, `nonsense`} {
+		if got := runTool(tools, "read_file", arguments); !strings.HasPrefix(got, "error: ") {
+			t.Errorf("%s: got %q, want an error", arguments, got)
+		}
 	}
 }
