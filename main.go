@@ -3,30 +3,50 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 )
 
-// Message is one turn of the conversation.
+// Message is the part of a chat message that we build or read ourselves.
 type Message struct {
-	Role    string // "user" or "assistant"
-	Content string
+	Role    string `json:"role"` // "user" or "assistant"
+	Content string `json:"content"`
+}
+
+// completer is anything that can answer a conversation.
+type completer interface {
+	Complete(history []json.RawMessage) (json.RawMessage, error)
 }
 
 func main() {
-	if err := chat(os.Stdin, os.Stdout); err != nil {
+	verbose := flag.Bool("verbose", false, "print raw requests and responses to stderr")
+	flag.Parse()
+
+	client, err := NewClient(os.Getenv)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+	if *verbose {
+		client.Verbose = os.Stderr
+	}
+
+	if err := chat(os.Stdin, os.Stdout, client); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 }
 
-// chat reads user input line by line and prints a reply to each one,
+// chat reads user input line by line and prints the model's reply to each one,
 // until the input ends or the user types "exit" or "quit".
-func chat(in io.Reader, out io.Writer) error {
+func chat(in io.Reader, out io.Writer, llm completer) error {
 	scanner := bufio.NewScanner(in)
-	var history []Message
+	// The model keeps no memory: the whole history is sent on every turn.
+	var history []json.RawMessage
 
 	fmt.Fprintln(out, "Chat started. Type 'exit' or press Ctrl-D to leave.")
 	for {
@@ -44,21 +64,26 @@ func chat(in io.Reader, out io.Writer) error {
 			return nil
 		}
 
-		history = append(history, Message{Role: "user", Content: input})
-
-		reply, err := respond(history)
+		user, err := json.Marshal(Message{Role: "user", Content: input})
 		if err != nil {
 			return err
 		}
-		history = append(history, Message{Role: "assistant", Content: reply})
 
-		fmt.Fprintln(out, "Agent:", reply)
+		fmt.Fprintln(out, "(waiting for the model, Ctrl-C to quit)")
+		raw, err := llm.Complete(append(history, user))
+		if err != nil {
+			// The failed turn is left out of the history, so it can be retried.
+			fmt.Fprintln(out, "Error:", err)
+			continue
+		}
+
+		var reply Message
+		if err := json.Unmarshal(raw, &reply); err != nil {
+			fmt.Fprintln(out, "Error: unreadable reply:", err)
+			continue
+		}
+		history = append(history, user, raw)
+
+		fmt.Fprintln(out, "Agent:", reply.Content)
 	}
-}
-
-// respond is a stand-in for the model: it receives the whole conversation,
-// as an LLM would, and echoes the last message.
-func respond(history []Message) (string, error) {
-	last := history[len(history)-1]
-	return fmt.Sprintf("you said %q (messages in history: %d)", last.Content, len(history)), nil
 }
