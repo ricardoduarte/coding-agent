@@ -45,7 +45,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
-	client.Tools = []Tool{readFile}
+	client.Tools = []Tool{readFile, listFiles}
 	if *verbose {
 		client.Verbose = os.Stderr
 	}

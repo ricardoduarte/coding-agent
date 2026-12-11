@@ -3,7 +3,7 @@
 A minimal coding agent, built step by step to study how to work with LLMs on coding tasks.
 It follows the stages of [how-to-build-a-coding-agent](https://github.com/ghuntley/how-to-build-a-coding-agent).
 
-Current step: the model can read files with the `read_file` tool.
+Current step: the model can list and read files.
 
 ## Setup
 
@@ -45,11 +45,13 @@ The tests use a local fake server, so they need no key.
 | `00-chat-loop` | terminal chat loop, no model |
 | `01-chat` | chat with the model over `net/http` |
 | `02-read` | `read_file` tool and the tool loop |
+| `03-list` | `list_files` tool |
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
 | `read_file` | reads a file inside the directory the agent runs in, up to 100 KB |
+| `list_files` | lists a directory recursively, skipping `.git`, up to 500 entries |
 
 Whatever the model reads is sent to Google, so run the agent only where the files are not private.

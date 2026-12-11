@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -116,6 +117,36 @@ func TestReadFileErrors(t *testing.T) {
 	tools := []Tool{readFile}
 	for _, arguments := range []string{`{"path":"../outside"}`, `{"path":"/etc/hosts"}`, `{"path":"missing"}`, `{}`, `nonsense`} {
 		if got := runTool(tools, "read_file", arguments); !strings.HasPrefix(got, "error: ") {
+			t.Errorf("%s: got %q, want an error", arguments, got)
+		}
+	}
+}
+
+func TestListFiles(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, dir := range []string{"sub", ".git"} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"a.txt", "sub/b.txt", ".git/config"} {
+		if err := os.WriteFile(name, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tools := []Tool{listFiles}
+	for arguments, want := range map[string]string{
+		"":                  "a.txt\nsub/\nsub/b.txt",
+		`{}`:                "a.txt\nsub/\nsub/b.txt",
+		`{"path":"./sub/"}`: "sub/b.txt",
+	} {
+		if got := runTool(tools, "list_files", arguments); got != want {
+			t.Errorf("%q: got %q, want %q", arguments, got, want)
+		}
+	}
+	for _, arguments := range []string{`{"path":".."}`, `{"path":"/etc"}`, `{"path":"a.txt"}`, `{"path":"missing"}`} {
+		if got := runTool(tools, "list_files", arguments); !strings.HasPrefix(got, "error: ") {
 			t.Errorf("%s: got %q, want an error", arguments, got)
 		}
 	}

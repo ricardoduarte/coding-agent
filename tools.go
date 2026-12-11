@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path"
+	"strings"
 )
 
 // maxFileSize keeps a single read from flooding the conversation.
@@ -64,6 +67,83 @@ func runReadFile(arguments string) (string, error) {
 		return "", fmt.Errorf("file is larger than %d bytes", maxFileSize)
 	}
 	return string(data), nil
+}
+
+// maxEntries keeps a large tree from flooding the conversation.
+const maxEntries = 500
+
+var listFiles = Tool{
+	Name:        "list_files",
+	Description: "List files and directories, recursively. Directories end with a slash. Use it to find out which files exist.",
+	Parameters: json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"path": {"type": "string", "description": "Relative directory to list. Defaults to the working directory."}
+		}
+	}`),
+	Run: runListFiles,
+}
+
+func runListFiles(arguments string) (string, error) {
+	var args struct {
+		Path string `json:"path"`
+	}
+	// Every argument is optional, so there may be nothing to decode.
+	if arguments != "" {
+		if err := json.Unmarshal([]byte(arguments), &args); err != nil {
+			return "", fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	dir := path.Clean(args.Path) // "" becomes "."
+
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+
+	info, err := root.Stat(dir)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", dir)
+	}
+
+	var entries []string
+	truncated := false
+	err = fs.WalkDir(root.FS(), dir, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if name == dir {
+			return nil
+		}
+		if entry.IsDir() && entry.Name() == ".git" {
+			return fs.SkipDir
+		}
+		if len(entries) == maxEntries {
+			truncated = true
+			return fs.SkipAll
+		}
+		if entry.IsDir() {
+			name += "/"
+		}
+		entries = append(entries, name)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+
+	if len(entries) == 0 {
+		return "(empty directory)", nil
+	}
+	result := strings.Join(entries, "\n")
+	if truncated {
+		result += fmt.Sprintf("\n(only the first %d entries are shown)", maxEntries)
+	}
+	return result, nil
 }
 
 // runTool runs the named tool. Failures are returned as text, so the model
