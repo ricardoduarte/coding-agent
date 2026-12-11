@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -249,5 +250,74 @@ func TestEditFile(t *testing.T) {
 	}
 	if content("dir/new.txt") != "1\ntwo\ntwo\n" {
 		t.Errorf("a failed edit changed the file: %q", content("dir/new.txt"))
+	}
+}
+
+func TestCodeSearch(t *testing.T) {
+	if _, err := exec.LookPath("rg"); err != nil {
+		t.Skip("ripgrep is not installed")
+	}
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("sub", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"a.go":        "package a\nfunc Hello() {}\n",
+		"sub/b.txt":   "hello there\n-v is not an option\n",
+		"many.txt":    strings.Repeat("match\n", 80),
+		"secret/.env": "hello\n", // hidden files are skipped
+	}
+	if err := os.Mkdir("secret", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range files {
+		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tools := []Tool{codeSearch}
+	search := func(arguments map[string]any) string {
+		data, _ := json.Marshal(arguments)
+		return runTool(tools, "code_search", string(data))
+	}
+
+	got := search(map[string]any{"pattern": "hello"})
+	for _, want := range []string{"a.go:2:func Hello", "sub/b.txt:1:hello there"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, ".env") {
+		t.Errorf("a hidden file was searched:\n%s", got)
+	}
+	if got := search(map[string]any{"pattern": "hello", "case_sensitive": true}); strings.Contains(got, "Hello") {
+		t.Errorf("case_sensitive ignored case:\n%s", got)
+	}
+	if got := search(map[string]any{"pattern": "hello", "file_type": "go"}); strings.Contains(got, "b.txt") || !strings.Contains(got, "a.go") {
+		t.Errorf("file_type was not applied:\n%s", got)
+	}
+	if got := search(map[string]any{"pattern": "hello", "path": "sub"}); strings.Contains(got, "a.go") {
+		t.Errorf("path was not applied:\n%s", got)
+	}
+	if got := search(map[string]any{"pattern": "-v is"}); !strings.Contains(got, "sub/b.txt:2") {
+		t.Errorf("a pattern starting with a dash failed:\n%s", got)
+	}
+	if got := search(map[string]any{"pattern": "absent"}); got != "No matches found" {
+		t.Errorf("no match: got %q", got)
+	}
+	if got := search(map[string]any{"pattern": "match", "path": "many.txt"}); !strings.Contains(got, "showing the first 50 of 80") {
+		t.Errorf("results were not capped:\n%s", got)
+	}
+	for name, arguments := range map[string]map[string]any{
+		"bad regex":  {"pattern": "("},
+		"outside":    {"pattern": "x", "path": ".."},
+		"absolute":   {"pattern": "x", "path": "/etc"},
+		"missing":    {"pattern": "x", "path": "nope"},
+		"no pattern": {},
+	} {
+		if got := search(arguments); !strings.HasPrefix(got, "error: ") {
+			t.Errorf("%s: got %q, want an error", name, got)
+		}
 	}
 }

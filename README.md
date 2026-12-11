@@ -3,9 +3,11 @@
 A minimal coding agent, built step by step to study how to work with LLMs on coding tasks.
 It follows the stages of [how-to-build-a-coding-agent](https://github.com/ghuntley/how-to-build-a-coding-agent).
 
-Current step: the model can also edit files.
+Current step: the model can also search file contents.
 
 ## Setup
+
+Install [ripgrep](https://github.com/BurntSushi/ripgrep) for the `code_search` tool: `brew install ripgrep`.
 
 Create a key at [AI Studio](https://aistudio.google.com/apikey) and export it:
 
@@ -48,6 +50,7 @@ The tests use a local fake server, so they need no key.
 | `03-list` | `list_files` tool |
 | `04-bash` | `bash` tool, each command approved by you |
 | `05-edit` | `edit_file` tool |
+| `06-search` | `code_search` tool, using ripgrep |
 
 ## Tools
 
@@ -57,6 +60,7 @@ The tests use a local fake server, so they need no key.
 | `list_files` | lists a directory recursively, skipping `.git`, up to 500 entries |
 | `bash` | runs a command after you answer `y`; stops after 30 seconds, keeps 10 KB of output, hides `GEMINI_API_KEY` from it |
 | `edit_file` | replaces text that appears exactly once, or creates a new file; stays inside the working directory and asks no approval |
+| `code_search` | searches file contents with ripgrep (case-insensitive by default), up to 50 matches |
 
 The `bash` tool is not sandboxed: an approved command can change or delete anything you can.
 Read each command before answering, and run the agent in a folder where nothing important can be harmed.

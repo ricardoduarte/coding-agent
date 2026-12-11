@@ -245,6 +245,93 @@ func createFile(root *os.Root, name, content string) (string, error) {
 	return "OK: created " + name, nil
 }
 
+// maxMatches keeps a broad search from flooding the conversation.
+const maxMatches = 50
+
+var codeSearch = Tool{
+	Name: "code_search",
+	Description: `Search file contents with ripgrep and return matching lines as file:line:text.
+The pattern is a regular expression. Searches are case-insensitive unless case_sensitive is true.
+Hidden files and files ignored by .gitignore are skipped. Use list_files to find files by name instead.`,
+	Parameters: json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"pattern":        {"type": "string",  "description": "Regular expression to search for"},
+			"path":           {"type": "string",  "description": "Relative file or directory to search. Defaults to the working directory."},
+			"file_type":      {"type": "string",  "description": "Only search this ripgrep file type, such as go, js, py or md"},
+			"case_sensitive": {"type": "boolean", "description": "Match upper and lower case exactly. Defaults to false."}
+		},
+		"required": ["pattern"]
+	}`),
+	Run: runCodeSearch,
+}
+
+func runCodeSearch(arguments string) (string, error) {
+	var args struct {
+		Pattern       string `json:"pattern"`
+		Path          string `json:"path"`
+		FileType      string `json:"file_type"`
+		CaseSensitive bool   `json:"case_sensitive"`
+	}
+	if err := json.Unmarshal([]byte(arguments), &args); err != nil {
+		return "", fmt.Errorf("invalid arguments: %w", err)
+	}
+	if args.Pattern == "" {
+		return "", errors.New("pattern is required")
+	}
+	rg, err := exec.LookPath("rg")
+	if err != nil {
+		return "", errors.New("ripgrep (rg) is not installed; install it, for example with: brew install ripgrep")
+	}
+
+	// os.Root refuses paths and symlinks that lead outside the directory.
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	target := path.Clean(args.Path) // "" becomes "."
+	if _, err := root.Stat(target); err != nil {
+		return "", err
+	}
+
+	// "-e" and "--" make sure that the pattern and the path are never read as options.
+	rgArgs := []string{"--line-number", "--with-filename", "--no-heading", "--color=never", "--max-columns=300"}
+	if !args.CaseSensitive {
+		rgArgs = append(rgArgs, "--ignore-case")
+	}
+	if args.FileType != "" {
+		rgArgs = append(rgArgs, "--type="+args.FileType)
+	}
+	rgArgs = append(rgArgs, "-e", args.Pattern, "--", target)
+
+	ctx, cancel := context.WithTimeout(context.Background(), bashTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, rg, rgArgs...)
+	cmd.Env = withoutSecrets(os.Environ())
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err = cmd.Run()
+	var exit *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return "", fmt.Errorf("search stopped after %s", bashTimeout)
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return "No matches found", nil // rg exits with 1 when nothing matches
+	case err != nil:
+		return "", fmt.Errorf("rg failed: %s", strings.TrimSpace(stderr.String()+" "+err.Error()))
+	}
+
+	lines := strings.Split(strings.TrimRight(stdout.String(), "\n"), "\n")
+	if len(lines) > maxMatches {
+		return strings.Join(lines[:maxMatches], "\n") +
+			fmt.Sprintf("\n(showing the first %d of %d matches; narrow the search with path, file_type or a more specific pattern)", maxMatches, len(lines)), nil
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
 // maxOutput keeps one command's output from flooding the conversation.
 const maxOutput = 10 * 1024
 
