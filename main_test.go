@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestChat(t *testing.T) {
@@ -38,7 +40,7 @@ func TestChat(t *testing.T) {
 	}
 
 	var out strings.Builder
-	if err := chat(strings.NewReader("one\ntwo\nthree\nexit\n"), &out, client, nil); err != nil {
+	if err := chat(bufio.NewScanner(strings.NewReader("one\ntwo\nthree\nexit\n")), &out, client, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -83,7 +85,7 @@ func TestToolLoop(t *testing.T) {
 
 	client := &Client{BaseURL: server.URL, HTTP: server.Client(), Tools: []Tool{readFile}}
 	var out strings.Builder
-	if err := chat(strings.NewReader("read go.mod\n"), &out, client, client.Tools); err != nil {
+	if err := chat(bufio.NewScanner(strings.NewReader("read go.mod\n")), &out, client, client.Tools); err != nil {
 		t.Fatal(err)
 	}
 
@@ -148,6 +150,61 @@ func TestListFiles(t *testing.T) {
 	for _, arguments := range []string{`{"path":".."}`, `{"path":"/etc"}`, `{"path":"a.txt"}`, `{"path":"missing"}`} {
 		if got := runTool(tools, "list_files", arguments); !strings.HasPrefix(got, "error: ") {
 			t.Errorf("%s: got %q, want an error", arguments, got)
+		}
+	}
+}
+
+func TestBash(t *testing.T) {
+	var asked []string
+	approve := true
+	tool := newBashTool(func(command string) bool {
+		asked = append(asked, command)
+		return approve
+	})
+	tools := []Tool{tool}
+	run := func(command string) string {
+		arguments, _ := json.Marshal(map[string]string{"command": command})
+		return runTool(tools, "bash", string(arguments))
+	}
+
+	if got := run("echo hi"); got != "hi\n\n[exit status 0]" {
+		t.Errorf("success: got %q", got)
+	}
+	if got := run("echo oops >&2; exit 3"); got != "oops\n\n[exit status 3]" {
+		t.Errorf("failure: got %q", got)
+	}
+
+	t.Setenv("GEMINI_API_KEY", "secret")
+	if got := run(`echo "[$GEMINI_API_KEY]"`); strings.Contains(got, "secret") {
+		t.Errorf("the API key leaked: %q", got)
+	}
+
+	old := bashTimeout
+	bashTimeout = 200 * time.Millisecond
+	defer func() { bashTimeout = old }()
+	if got := run("sleep 5"); !strings.Contains(got, "stopped after") {
+		t.Errorf("timeout: got %q", got)
+	}
+
+	approve = false
+	if got := run("touch should-not-exist"); !strings.HasPrefix(got, "error: ") {
+		t.Errorf("declined: got %q", got)
+	}
+	if _, err := os.Stat("should-not-exist"); err == nil {
+		os.Remove("should-not-exist")
+		t.Error("a declined command was run")
+	}
+	if len(asked) != 5 {
+		t.Errorf("asked %d times, want 5: %v", len(asked), asked)
+	}
+}
+
+func TestConfirm(t *testing.T) {
+	scanner := bufio.NewScanner(strings.NewReader("y\nYES\nn\n\nmaybe\n"))
+	var out strings.Builder
+	for i, want := range []bool{true, true, false, false, false, false} { // the last answer is the end of input
+		if got := confirm(scanner, &out, "ls"); got != want {
+			t.Errorf("answer %d: got %v, want %v", i, got, want)
 		}
 	}
 }

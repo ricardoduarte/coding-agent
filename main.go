@@ -45,21 +45,33 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
-	client.Tools = []Tool{readFile, listFiles}
+	scanner := bufio.NewScanner(os.Stdin)
+	bash := newBashTool(func(command string) bool { return confirm(scanner, os.Stdout, command) })
+	client.Tools = []Tool{readFile, listFiles, bash}
 	if *verbose {
 		client.Verbose = os.Stderr
 	}
 
-	if err := chat(os.Stdin, os.Stdout, client, client.Tools); err != nil {
+	if err := chat(scanner, os.Stdout, client, client.Tools); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 }
 
+// confirm asks the user to approve a command. Anything but "y" or "yes" is a no,
+// and so is the end of the input.
+func confirm(scanner *bufio.Scanner, out io.Writer, command string) bool {
+	fmt.Fprintf(out, "Run this command? [y/N]\n  %s\n> ", command)
+	if !scanner.Scan() {
+		return false
+	}
+	answer := strings.ToLower(strings.TrimSpace(scanner.Text()))
+	return answer == "y" || answer == "yes"
+}
+
 // chat reads user input line by line and prints the model's reply to each one,
 // until the input ends or the user types "exit" or "quit".
-func chat(in io.Reader, out io.Writer, llm completer, tools []Tool) error {
-	scanner := bufio.NewScanner(in)
+func chat(scanner *bufio.Scanner, out io.Writer, llm completer, tools []Tool) error {
 	// The model keeps no memory: the whole history is sent on every turn.
 	var history []json.RawMessage
 
